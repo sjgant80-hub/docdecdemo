@@ -1,0 +1,55 @@
+{
+ "v": "docdec-mm-resume-check/1",
+ "same": true,
+ "runs": {
+  "straight": {
+   "adapterSha256": "2459ce0d4b4df2cdfa0c6b987df2f9486f891749418320dd3ffe0219660b9800",
+   "losses": [
+    4.29681,
+    2.37302,
+    3.05632,
+    1.35992,
+    2.19675,
+    2.24702
+   ],
+   "resumed": [],
+   "checkpointLeft": false
+  },
+  "mid-epoch": {
+   "adapterSha256": "2459ce0d4b4df2cdfa0c6b987df2f9486f891749418320dd3ffe0219660b9800",
+   "losses": [
+    4.29681,
+    2.37302,
+    3.05632,
+    1.35992,
+    2.19675,
+    2.24702
+   ],
+   "resumed": [
+    {
+     "atStep": 2,
+     "at": "2026-11-28T14:35:50Z"
+    }
+   ],
+   "checkpointLeft": false
+  },
+  "epoch end": {
+   "adapterSha256": "2459ce0d4b4df2cdfa0c6b987df2f9486f891749418320dd3ffe0219660b9800",
+   "losses": [
+    4.29681,
+    2.37302,
+    3.05632,
+    1.35992,
+    2.19675,
+    2.24702
+   ],
+   "resumed": [
+    {
+     "atStep": 3,
+     "at": "2026-11-28T14:41:02Z"
+    }
+   ],
+   "checkpointLeft": false
+  }
+ }
+}
