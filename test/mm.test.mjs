@@ -52,7 +52,7 @@ test('the pre-registration states the sets as they are shipped', () => {
   assert.equal(S.norm('not in the documents'), 'not in documents');
 });
 
-test('the model\'s hands are The Distillation\'s, byte for byte, as their provenance says', async () => {
+test('the model\'s hands are The Distillation\'s, byte for byte, except where the provenance names a change and why', async () => {
   const { createHash } = await import('node:crypto');
   const prov = JSON.parse(read('bench/mm/py/PROVENANCE.json'));
   assert.equal(prov.repo, 'sjgant80-hub/the-distillation'); assert.match(prov.commit, /^[0-9a-f]{40}$/);
@@ -62,6 +62,13 @@ test('the model\'s hands are The Distillation\'s, byte for byte, as their proven
     assert.ok(!b.includes(13), `${f} holds a carriage return`);
     assert.equal(createHash('sha256').update(b).digest('hex'), h, `${f} is not the file its provenance names`);
   }
+  // only the trainer has changed, and the record says from what, to what, when and why
+  assert.deepEqual(Object.keys(prov.changed || {}), ['train.py']);
+  const c = prov.changed['train.py'];
+  assert.equal(c.from, '2215d3a29959555d44a58585be9259dd6ea40d7b7afc4b70f00106b602449f9b', 'the trainer as The Distillation had it at a618325');
+  assert.equal(c.to, prov.files['train.py']); assert.notEqual(c.from, c.to);
+  assert.match(c.on, /^\d{4}-\d{2}-\d{2}$/); assert.ok(c.why.length > 80);
+  assert.ok(!readFileSync(new URL('../bench/mm/py/resume-check.py', import.meta.url)).includes(13), 'resume-check.py holds a carriage return');
 });
 
 test('the generator\'s lines are read strictly: "Q: … | A: …", and nothing else', async () => {
