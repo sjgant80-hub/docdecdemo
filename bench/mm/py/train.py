@@ -136,21 +136,68 @@ del ga, gb, state
 log = {"v": "the-distillation-train/1", "model": os.path.basename(model_dir.rstrip("/\\")), "weightsSha256": sha256_file(os.path.join(model_dir, "model.safetensors")),
        "standsOn": [sha256_file(os.path.join(a_, "adapter_model.safetensors")) for a_ in adopted], "trainFileSha256": hashlib.sha256(raw).hexdigest(), "examples": len(rows),
        "replyTokens": sum(len(t) for _, t in rows), "settings": S, "sharedOpeningTokens": P, "check": {"lossShared": a, "lossWhole": b, "largestGradient": largest, "largestDifference": worst}, "steps": [], "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-t0, step = time.time(), 0
-for epoch in range(int(S["epochs"])):
-    for batch in batches(torch.randperm(len(rows), generator=g).tolist()):
+# Checkpoints (added for the Memory Model, 28 Nov 2026): every CHECKPOINT_EVERY steps, and at the end of each epoch,
+# everything the rest of the run depends on is written to <out dir>/checkpoint.pt: the LoRA weights, the optimiser and
+# schedule, the seed generator as it stood when the epoch's order was drawn, and how far into the epoch the run got.
+# Started again with the same inputs, the run carries on from there and draws the same batches in the same order, so
+# its adapter is meant to be the one an unbroken run makes (bench/mm/py/resume-check.py tests exactly that). A
+# checkpoint made from other inputs is refused, never used. It is written to a temporary file and then moved into
+# place, so a run stopped while saving leaves the last whole checkpoint. It is deleted once the adapter is saved.
+# STOP_AT_STEP=n (for that test only) stops the run just after the checkpoint at step n.
+from peft import get_peft_model_state_dict, set_peft_model_state_dict
+CHECKPOINT_EVERY = int(S.get("checkpointEvery", 25))
+ckpt_path = os.path.join(out_dir, "checkpoint.pt")
+stop_at = int(os.environ.get("STOP_AT_STEP", "0") or 0)
+ident = {k: log[k] for k in ("weightsSha256", "standsOn", "trainFileSha256", "settings")}
+t0, step, first_epoch, skip, done_seconds = time.time(), 0, 0, 0, 0
+g_epoch = g.get_state()
+if os.path.exists(ckpt_path):
+    ck = torch.load(ckpt_path, weights_only=True)
+    if json.dumps(ck["ident"], sort_keys=True) != json.dumps(ident, sort_keys=True):
+        raise SystemExit(f"{ckpt_path} was made from other inputs (model, adopted adapters, train file or settings): move it away by hand; it is not used")
+    set_peft_model_state_dict(model, ck["lora"])
+    opt.load_state_dict(ck["opt"]); sched.load_state_dict(ck["sched"])
+    g_epoch, first_epoch, skip, step, done_seconds = ck["gEpoch"], ck["epoch"], ck["doneInEpoch"], ck["step"], ck["seconds"]
+    log["steps"], log["started"] = ck["steps"], ck["started"]
+    log["resumed"] = ck.get("resumed", []) + [{"atStep": step, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}]
+    print(f"resuming from {ckpt_path}: epoch {first_epoch}, {skip} batches into it, step {step}/{total_steps}", flush=True)
+
+
+def checkpoint(epoch, done):
+    os.makedirs(out_dir, exist_ok=True)
+    tmp = ckpt_path + ".tmp"
+    torch.save({"ident": ident, "lora": get_peft_model_state_dict(model), "opt": opt.state_dict(), "sched": sched.state_dict(), "gEpoch": g_epoch,
+                "epoch": epoch, "doneInEpoch": done, "step": step, "seconds": done_seconds + round(time.time() - t0), "steps": log["steps"],
+                "started": log["started"], "resumed": log.get("resumed", [])}, tmp)
+    os.replace(tmp, ckpt_path)
+    if stop_at and step >= stop_at:
+        raise SystemExit(f"stopped at step {step}, as STOP_AT_STEP asked (a test of resuming)")
+
+
+for epoch in range(first_epoch, int(S["epochs"])):
+    g.set_state(g_epoch)                              # the epoch's order is drawn from the generator as it stood here
+    order = batches(torch.randperm(len(rows), generator=g).tolist())
+    for i, batch in enumerate(order):
+        if epoch == first_epoch and i < skip:
+            continue                                  # done before the checkpoint this run resumed from
         total = backward_shared([rows[j] for j in batch])
         torch.nn.utils.clip_grad_norm_(params, 1.0)
         opt.step(); sched.step(); opt.zero_grad()
         step += 1
-        log["steps"].append({"epoch": epoch, "step": step, "loss": round(total, 5), "seconds": round(time.time() - t0)})
-        print(f"epoch {epoch} step {step}/{total_steps} loss {total:.4f} elapsed {time.time() - t0:.0f} s", flush=True)
+        log["steps"].append({"epoch": epoch, "step": step, "loss": round(total, 5), "seconds": done_seconds + round(time.time() - t0)})
+        print(f"epoch {epoch} step {step}/{total_steps} loss {total:.4f} elapsed {done_seconds + time.time() - t0:.0f} s", flush=True)
+        if i + 1 < len(order) and step % CHECKPOINT_EVERY == 0:
+            checkpoint(epoch, i + 1)
+    g_epoch = g.get_state()                           # the next epoch draws its order from here
+    checkpoint(epoch + 1, 0)
 
 os.makedirs(out_dir, exist_ok=True)
 model.save_pretrained(out_dir)
-log["seconds"] = round(time.time() - t0)
+log["seconds"] = done_seconds + round(time.time() - t0)
 log["adapterSha256"] = sha256_file(os.path.join(out_dir, "adapter_model.safetensors"))
 log["adapterBytes"] = os.path.getsize(os.path.join(out_dir, "adapter_model.safetensors"))
 log["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 json.dump(log, open(os.path.join(out_dir, "train-log.json"), "w", encoding="utf-8", newline="\n"), indent=1)
+if os.path.exists(ckpt_path):
+    os.remove(ckpt_path)                              # the adapter is saved: the checkpoint has done its work
 print(f"saved {out_dir}: adapter {log['adapterSha256'][:12]} {log['adapterBytes']} bytes, {log['seconds']} s", flush=True)
